@@ -45,6 +45,10 @@ npx skills add cxy2019-a11y/collection--manager
 
 已安装的副本不会自动更新。当前版本看 SKILL.md 头部的 `version` 字段，改了什么看仓库的 CHANGELOG.md。升级方法：用 skills CLI 安装的重新运行 `npx skills add cxy2019-a11y/collection--manager` 或 `npx skills update`；git 克隆的在目录里 `git pull`；手动复制的重新复制一遍。更新只换技能文件，你的收藏数据在 `~/collections/` 里，不受影响。
 
+## 多端同步
+
+在多个设备或多个智能体应用里使用时，各端的收藏数据默认各自独立存放在本地。把收藏文件夹放到同一个云盘同步目录或私有 Git 仓库里，即可让各端读写同一份数据。完整步骤见 [多端同步解决方案](docs/多端同步解决方案.md)。
+
 ## 文件说明
 
 - `SKILL.md`：技能本体，智能体读取的全部规则
