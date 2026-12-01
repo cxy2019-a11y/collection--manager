@@ -101,6 +101,15 @@ def write_index(index_path, items):
                 if item.get("project"):
                     intent_line += "（关联项目：%s）" % item["project"]
                 lines.append(intent_line)
+            parts = item.get("parts") or []
+            if parts:
+                lines.append("  - 合集共 %d 集：%s" % (
+                    len(parts),
+                    "；".join("%s（%s）" % (p.get("title", ""),
+                                            p.get("duration", ""))
+                              for p in parts[:50])))
+            if item.get("progress"):
+                lines.append("  - 学习进度：%s" % item["progress"])
             sources = item.get("sources") or []
             if len(sources) > 1:
                 lines.append("  - 来源 %d 处：%s" % (
@@ -144,6 +153,8 @@ def add_item(library_dir, data):
         "purpose": data.get("purpose", ""),
         "intent": data.get("intent", "").strip(),
         "project": data.get("project", "").strip(),
+        "parts": data.get("parts", []),
+        "progress": data.get("progress", "").strip(),
         "sources": [{"platform": data.get("platform", "").strip(),
                      "url": data.get("url", "").strip()}],
         "status": data.get("status", "未看"),
