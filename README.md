@@ -33,7 +33,7 @@
 
 ## 安装
 
-把本目录放到你智能体的技能目录下即可：WorkBuddy 放 `~/.codebuddy/skills/collection-manager/`，其他智能体放各自的 skills 目录（如 Muse 的 `~/.muse/skills/`），或任何支持 SKILL.md 开放格式的智能体。也可以用 skills CLI：
+本技能遵循 SKILL.md 开放格式，主流智能体工具都能装，包括 WorkBuddy、Muse、Muse、ChatGPT、Gemini 等。有 skills 目录的，把本目录放进对应目录即可，例如 WorkBuddy 放 `~/.codebuddy/skills/collection-manager/`，Muse 放 `~/.muse/skills/collection-manager/`；没有 skills 目录的，把 SKILL.md 作为指令或上下文文件导入也能用。也可以用 skills CLI 一键安装：
 
 ```
 npx skills add cxy2019-a11y/collection--manager
