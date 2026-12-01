@@ -1,5 +1,6 @@
 ---
 name: collection-manager
+version: 1.5.0
 description: 跨平台收藏管理技能。用户分享链接要求收藏时，自动读取内容、过质量审核、按内容分类打标、存内容快照防失效，并通过干货提炼和场景复现解决收藏吃灰。适用于任何支持 SKILL.md 的智能体。
 license: MIT
 ---
