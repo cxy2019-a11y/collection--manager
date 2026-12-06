@@ -8,6 +8,7 @@ Add mode reads one JSON object from stdin.
 import argparse
 import json
 import os
+import shutil
 import sys
 import unicodedata
 from datetime import datetime
@@ -40,9 +41,34 @@ def normalize_url(url):
     return unicodedata.normalize("NFC", rebuilt)
 
 
+class LibraryError(Exception):
+    """User-facing library problem (corrupt file, bad input, ...)."""
+
+
+def read_stdin_json():
+    """Parse one JSON object from stdin; friendly error instead of a crash."""
+    raw = sys.stdin.read()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise LibraryError(
+            "输入不是合法 JSON（第 %d 行第 %d 列：%s）。请检查输入后重试。"
+            % (e.lineno, e.colno, e.msg))
+    if not isinstance(data, dict):
+        raise LibraryError("输入必须是单个 JSON 对象。")
+    return data
+
+
 def library_paths(library_dir):
     return (os.path.join(library_dir, "library.json"),
             os.path.join(library_dir, "INDEX.md"))
+
+
+def _parse_library_text(text):
+    data = json.loads(text)
+    if not isinstance(data, list):
+        raise ValueError("library.json 顶层不是数组")
+    return data
 
 
 def load_items(library_dir):
@@ -50,14 +76,68 @@ def load_items(library_dir):
     if not os.path.exists(path):
         return []
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        text = f.read()
+    try:
+        items = _parse_library_text(text)
+    except (json.JSONDecodeError, ValueError) as e:
+        # Never crash on a corrupt library: preserve the bad file, then
+        # fall back to the last good backup if one exists.
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        corrupt_copy = "%s.corrupt-%s" % (path, stamp)
+        try:
+            shutil.copyfile(path, corrupt_copy)
+        except OSError:
+            corrupt_copy = "(保存坏文件副本失败)"
+        bak = path + ".bak"
+        if os.path.exists(bak):
+            try:
+                with open(bak, encoding="utf-8") as f:
+                    items = _parse_library_text(f.read())
+                shutil.copyfile(bak, path)
+                print("警告：library.json 已损坏（%s），坏文件存为 %s，"
+                      "已从备份 library.json.bak 恢复 %d 条。"
+                      % (e, corrupt_copy, len(items)), file=sys.stderr)
+                return _validate_items(items)
+            except (json.JSONDecodeError, ValueError, OSError):
+                pass
+        raise LibraryError(
+            "library.json 已损坏且没有可用备份（坏文件已存为 %s）。"
+            "可从收藏库页面的导出或快照人工恢复；恢复前不要入库新内容。"
+            % corrupt_copy)
+    return _validate_items(items)
+
+
+def _validate_items(items):
+    """Skip entries that are not objects or lack an id; never crash on them."""
+    good, skipped = [], 0
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("id"), int):
+            good.append(item)
+        else:
+            skipped += 1
+    if skipped:
+        print("警告：跳过 %d 条格式不完整的收藏（缺 id 或不是对象）。"
+              % skipped, file=sys.stderr)
+    return good
 
 
 def save_items(library_dir, items):
     os.makedirs(library_dir, exist_ok=True)
     path, index_path = library_paths(library_dir)
-    with open(path, "w", encoding="utf-8") as f:
+    # Keep one backup of the last good library before overwriting it.
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                _parse_library_text(f.read())
+            shutil.copyfile(path, path + ".bak")
+        except (json.JSONDecodeError, ValueError, OSError):
+            pass
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(items, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
     write_index(index_path, items)
 
 
@@ -118,8 +198,10 @@ def write_index(index_path, items):
             if item.get("tags"):
                 lines.append("  - 关键词：%s" % "、".join(item["tags"]))
         lines.append("")
-    with open(index_path, "w", encoding="utf-8") as f:
+    tmp = index_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
+    os.replace(tmp, index_path)
 
 
 def add_item(library_dir, data):
@@ -211,6 +293,28 @@ def write_snapshot(library_dir, item_id, item, body):
     return rel
 
 
+def update_item(library_dir, target_id, **fields):
+    items = load_items(library_dir)
+    for item in items:
+        if item.get("id") == target_id:
+            item.update(fields)
+            save_items(library_dir, items)
+            return {"ok": True, "id": target_id, **fields}
+    return {"ok": False, "error": "id not found"}
+
+
+def merge_topic(library_dir, old, new):
+    items = load_items(library_dir)
+    changed = 0
+    for item in items:
+        if (item.get("topic") or "其他") == old:
+            item["topic"] = new
+            changed += 1
+    if changed:
+        save_items(library_dir, items)
+    return {"ok": True, "from": old, "to": new, "changed": changed}
+
+
 def search_items(library_dir, keyword):
     items = load_items(library_dir)
     kw = keyword.lower()
@@ -234,6 +338,11 @@ def main():
                         default=os.environ.get("COLLECTION_DIR", os.path.expanduser("~/collections")))
     parser.add_argument("--search")
     parser.add_argument("--set-status", nargs=2, metavar=("ID", "STATUS"))
+    parser.add_argument("--set-topic", nargs=2, metavar=("ID", "TOPIC"))
+    parser.add_argument("--set-intent", nargs=2, metavar=("ID", "TEXT"))
+    parser.add_argument("--set-notes", nargs=2, metavar=("ID", "TEXT"))
+    parser.add_argument("--merge-topic", nargs=2, metavar=("OLD", "NEW"))
+    parser.add_argument("--archive", type=int, metavar="ID")
     parser.add_argument("--snapshot", type=int, metavar="ID")
     parser.add_argument("--add-source", type=int, metavar="ID")
     parser.add_argument("--reject", action="store_true")
@@ -285,7 +394,7 @@ def main():
         items = load_items(args.library_dir)
         for item in items:
             if item["id"] == args.add_source:
-                data = json.load(sys.stdin)
+                data = read_stdin_json()
                 new_url = normalize_url(data.get("url", ""))
                 sources = item.setdefault("sources", [])
                 if any(normalize_url(s.get("url", "")) == new_url
@@ -305,12 +414,19 @@ def main():
                          ensure_ascii=False))
         return
     if args.reject:
-        data = json.load(sys.stdin)
+        data = read_stdin_json()
         path = os.path.join(args.library_dir, "rejected.json")
         rejected = []
         if os.path.exists(path):
-            with open(path, encoding="utf-8") as f:
-                rejected = json.load(f)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, list):
+                    rejected = loaded
+            except (json.JSONDecodeError, OSError):
+                print("警告：rejected.json 已损坏，已从空清单重新开始。",
+                      file=sys.stderr)
+                rejected = []
         entry = {
             "title": data.get("title", ""),
             "author": data.get("author", ""),
@@ -321,8 +437,10 @@ def main():
         }
         rejected.append(entry)
         os.makedirs(args.library_dir, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(rejected, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
         md_path = os.path.join(args.library_dir, "REJECTED.md")
         lines = ["# 过滤清单（被质量审核拦下的收藏）", "",
                  "共 %d 条。想恢复哪条，跟管家说一声即可入库。" % len(rejected),
@@ -334,6 +452,34 @@ def main():
         with open(md_path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         print(json.dumps({"ok": True, "rejected_total": len(rejected)},
+                         ensure_ascii=False))
+        return
+    if args.set_topic:
+        print(json.dumps(update_item(args.library_dir,
+                                     int(args.set_topic[0]),
+                                     topic=args.set_topic[1]),
+                         ensure_ascii=False))
+        return
+    if args.set_intent:
+        print(json.dumps(update_item(args.library_dir,
+                                     int(args.set_intent[0]),
+                                     intent=args.set_intent[1]),
+                         ensure_ascii=False))
+        return
+    if args.set_notes:
+        print(json.dumps(update_item(args.library_dir,
+                                     int(args.set_notes[0]),
+                                     notes=args.set_notes[1]),
+                         ensure_ascii=False))
+        return
+    if args.merge_topic:
+        print(json.dumps(merge_topic(args.library_dir, args.merge_topic[0],
+                                     args.merge_topic[1]),
+                         ensure_ascii=False))
+        return
+    if args.archive:
+        print(json.dumps(update_item(args.library_dir, args.archive,
+                                     status="已归档"),
                          ensure_ascii=False))
         return
     if args.stats:
@@ -368,7 +514,7 @@ def main():
         return
     if args.remove:
         items = load_items(args.library_dir)
-        kept = [i for i in items if i["id"] != args.remove]
+        kept = [i for i in items if i.get("id") != args.remove]
         if len(kept) == len(items):
             print(json.dumps({"ok": False, "error": "id not found"},
                              ensure_ascii=False))
@@ -378,10 +524,14 @@ def main():
                          ensure_ascii=False))
         return
 
-    data = json.load(sys.stdin)
+    data = read_stdin_json()
     result = add_item(args.library_dir, data)
     print(json.dumps(result, ensure_ascii=False))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except LibraryError as e:
+        print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+        sys.exit(2)
